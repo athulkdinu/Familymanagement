@@ -1,0 +1,519 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+import '../models/models.dart';
+import '../services/database_service.dart';
+import '../services/print_service.dart';
+import '../services/printing/member_transaction_print_service.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+class MemberProfileScreen extends StatefulWidget {
+  final Family family;
+
+  const MemberProfileScreen({super.key, required this.family});
+
+  @override
+  State<MemberProfileScreen> createState() => _MemberProfileScreenState();
+}
+
+class _MemberProfileScreenState extends State<MemberProfileScreen> {
+  final DatabaseService _databaseService = DatabaseService();
+  bool _isLoading = true;
+  bool _isPrinting = false;
+  List<Map<String, dynamic>> _eventTransactions = [];
+  final currencyFormat = NumberFormat.currency(symbol: '₹', decimalDigits: 2);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFamilyEventData();
+  }
+
+  Future<void> _loadFamilyEventData() async {
+    setState(() {
+      _isLoading = true;
+    });
+
+    try {
+      // Get all event transactions for this family
+      final transactions = await _databaseService
+          .getFamilyEventTransactions(widget.family.familyId);
+
+      setState(() {
+        _eventTransactions = transactions;
+        _isLoading = false;
+      });
+    } catch (e) {
+      print('Error loading family event data: $e');
+      setState(() {
+        _isLoading = false;
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading data: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showPrintOptionsDialog() async {
+    if (_eventTransactions.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No transactions to print'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    // Count paid and unpaid transactions
+    int paidCount = 0;
+    int unpaidCount = 0;
+    
+    for (final transaction in _eventTransactions) {
+      final balance = transaction['balance'] ?? 0.0;
+      if (balance <= 0) {
+        paidCount++;
+      } else {
+        unpaidCount++;
+      }
+    }
+
+    final result = await showDialog<TransactionPrintType>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Row(
+                children: [
+              Icon(Icons.print, color: Colors.indigo.shade700),
+              const SizedBox(width: 8),
+              const Text('Print Options'),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+              Text(
+                'Select what you want to print:',
+                style: GoogleFonts.poppins(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 20),
+              
+              // All Transactions Option
+              Card(
+                elevation: 2,
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.blue.shade100,
+                    child: Icon(Icons.list_alt, color: Colors.blue.shade700),
+                  ),
+                  title: const Text('All Transactions'),
+                  subtitle: Text('${_eventTransactions.length} total transactions'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => Navigator.of(context).pop(TransactionPrintType.all),
+                ),
+              ),
+              const SizedBox(height: 8),
+              
+              // Paid Transactions Option
+              Card(
+                elevation: 2,
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.green.shade100,
+                    child: Icon(Icons.check_circle, color: Colors.green.shade700),
+                  ),
+                  title: const Text('Paid Transactions Only'),
+                  subtitle: Text('$paidCount paid transactions'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => Navigator.of(context).pop(TransactionPrintType.paid),
+                ),
+              ),
+              const SizedBox(height: 8),
+              
+              // Unpaid Transactions Option
+              Card(
+                elevation: 2,
+                child: ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.red.shade100,
+                    child: Icon(Icons.pending, color: Colors.red.shade700),
+                  ),
+                  title: const Text('Unpaid Transactions Only'),
+                  subtitle: Text('$unpaidCount unpaid transactions'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: () => Navigator.of(context).pop(TransactionPrintType.unpaid),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (result != null) {
+      await _printMemberProfile(result);
+    }
+  }
+
+  Future<void> _printMemberProfile(TransactionPrintType printType) async {
+    setState(() => _isPrinting = true);
+
+    try {
+      final filePath = await generateMemberTransactionHtml(
+        familyId: widget.family.familyId,
+        headName: widget.family.headName,
+        address: widget.family.address ?? '',
+        contact: widget.family.contact,
+        unit: widget.family.unit,
+        allTransactions: _eventTransactions,
+        printType: printType,
+      );
+
+      await openHtmlInBrowser(filePath);
+
+      if (mounted) {
+        final typeText = printType == TransactionPrintType.paid ? 'paid' : 
+                        printType == TransactionPrintType.unpaid ? 'unpaid' : 'all';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Member profile ($typeText transactions) printed successfully'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      print('Error printing member profile: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error printing: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isPrinting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primaryColor = Colors.indigo.shade800;
+    final secondaryColor = Colors.deepPurple.shade600;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'Member Profile',
+          style: GoogleFonts.poppins(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        backgroundColor: primaryColor,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.print),
+            tooltip: 'Print Profile',
+            onPressed: _isPrinting ? null : _showPrintOptionsDialog,
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                // Family header info
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        primaryColor,
+                        secondaryColor,
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.1),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              widget.family.headName,
+                              style: GoogleFonts.poppins(
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: Text(
+                              'ID: ${widget.family.familyId}',
+                              style: GoogleFonts.poppins(
+                                fontSize: 14,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (widget.family.address != null &&
+                          widget.family.address!.isNotEmpty)
+                        Text(
+                          widget.family.address!,
+                          style: GoogleFonts.poppins(
+                            fontSize: 14,
+                            color: Colors.white.withOpacity(0.9),
+                          ),
+                        ),
+                      if (widget.family.contact != null &&
+                          widget.family.contact!.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 5),
+                          child: Text(
+                            'Contact: ${widget.family.contact}',
+                            style: GoogleFonts.poppins(
+                              fontSize: 14,
+                              color: Colors.white.withOpacity(0.9),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // Section title
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Event Transactions',
+                        style: GoogleFonts.poppins(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: primaryColor,
+                        ),
+                      ),
+                      Text(
+                        '${_eventTransactions.length} records',
+                        style: GoogleFonts.poppins(
+                          fontSize: 14,
+                          color: Colors.grey[600],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Transactions list headers
+                Container(
+                  color: Colors.grey[100],
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                          width: 30,
+                          child: Text('#',
+                              style: GoogleFonts.poppins(
+                                  fontWeight: FontWeight.bold))),
+                      SizedBox(width: 10),
+                      Expanded(
+                        flex: 3,
+                        child: Text('Date',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text('Receipt',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: Text('Event',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text('Total',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                            textAlign: TextAlign.end),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text('Credit',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                            textAlign: TextAlign.end),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: Text('Balance',
+                            style: GoogleFonts.poppins(
+                                fontWeight: FontWeight.bold, fontSize: 13),
+                            textAlign: TextAlign.end),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Transactions list
+                Expanded(
+                  child: _eventTransactions.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No transactions found for this family',
+                            style: GoogleFonts.poppins(
+                              fontSize: 16,
+                              color: Colors.grey[600],
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          itemCount: _eventTransactions.length,
+                          itemBuilder: (context, index) {
+                            final transaction = _eventTransactions[index];
+                            return Container(
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: Colors.grey[300]!,
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 12),
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 30,
+                                    child: Text(
+                                      '${index + 1}',
+                                      style: GoogleFonts.poppins(fontSize: 13),
+                                    ),
+                                  ),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      transaction['date'] != null
+                                          ? DateFormat('dd/MM/yyyy').format(
+                                              DateTime.parse(
+                                                  transaction['date']))
+                                          : 'N/A',
+                                      style: GoogleFonts.poppins(fontSize: 13),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      '${transaction['book_no'] ?? ''}/${transaction['leaf_no'] ?? ''}',
+                                      style: GoogleFonts.poppins(fontSize: 13),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      transaction['event_name'] ?? 'Unknown',
+                                      style: GoogleFonts.poppins(fontSize: 13),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      currencyFormat.format(
+                                          transaction['total_amount'] ?? 0),
+                                      style: GoogleFonts.poppins(fontSize: 13),
+                                      textAlign: TextAlign.end,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      currencyFormat.format(
+                                          transaction['credit_amount'] ?? 0),
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 13,
+                                        color: Colors.green[700],
+                                      ),
+                                      textAlign: TextAlign.end,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      currencyFormat
+                                          .format(transaction['balance'] ?? 0),
+                                      style: GoogleFonts.poppins(
+                                        fontSize: 13,
+                                        color: (transaction['balance'] ?? 0) > 0
+                                            ? Colors.red[700]
+                                            : Colors.black,
+                                      ),
+                                      textAlign: TextAlign.end,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+    );
+  }
+}

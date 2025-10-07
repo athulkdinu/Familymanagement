@@ -1,0 +1,2249 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+import '../models/models.dart';
+import '../services/database_service.dart';
+import '../services/print_service.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:sqflite/sqflite.dart';
+import 'dart:convert';
+import '../services/template.dart';
+import '../services/monthly_template.dart';
+import '../services/yearly_template.dart';
+
+// Add MonthlyData class to properly type the data
+class MonthlyData {
+  final int month;
+  final int year;
+  final double previousBalance;
+  final Map<String, double> eventIncome;
+  final Map<String, double> expenseByDescription;
+  final double totalIncome;
+  final double totalExpenses;
+  final double totalBalance;
+  final double endingBalance;
+  final double netDifference;
+
+  MonthlyData({
+    required this.month,
+    required this.year,
+    required this.previousBalance,
+    required this.eventIncome,
+    required this.expenseByDescription,
+    required this.totalIncome,
+    required this.totalExpenses,
+    required this.totalBalance,
+    required this.endingBalance,
+    required this.netDifference,
+  });
+
+  Map<String, dynamic> toMap() {
+    return {
+      'month': month,
+      'year': year,
+      'previous_balance': previousBalance,
+      'event_income': eventIncome,
+      'expense_by_description': expenseByDescription,
+      'total_income': totalIncome,
+      'total_expenses': totalExpenses,
+      'total_balance': totalBalance,
+      'ending_balance': endingBalance,
+      'net_difference': netDifference,
+    };
+  }
+
+  factory MonthlyData.fromMap(Map<String, dynamic> map) {
+    return MonthlyData(
+      month: map['month'] as int,
+      year: map['year'] as int,
+      previousBalance: map['previousMonthBalance'] as double,
+      eventIncome: Map<String, double>.from(map['eventIncome'] as Map),
+      expenseByDescription:
+          Map<String, double>.from(map['expenseByDescription'] as Map),
+      totalIncome: map['totalIncome'] as double,
+      totalExpenses: map['totalExpenses'] as double,
+      totalBalance: map['totalBalance'] as double,
+      endingBalance: map['endingBalance'] as double,
+      netDifference: map['netDifference'] as double,
+    );
+  }
+}
+
+class AccountReportScreen extends StatefulWidget {
+  const AccountReportScreen({super.key});
+
+  @override
+  State<AccountReportScreen> createState() => _AccountReportScreenState();
+}
+
+class _AccountReportScreenState extends State<AccountReportScreen>
+    with SingleTickerProviderStateMixin {
+  late TabController _tabController;
+  final DatabaseService _databaseService = DatabaseService();
+  bool _isLoading = false;
+  DateTime _selectedDate = DateTime.now();
+  DateTime _selectedMonth = DateTime.now();
+  DateTime _selectedYear = DateTime.now();
+  DateTime _startDate = DateTime.now();
+  DateTime _endDate = DateTime.now();
+  Map<String, dynamic>? _dailyData;
+  MonthlyData? _monthlyData;
+  Map<String, dynamic>? _yearlyData;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 3, vsync: this);
+    _fetchDailyData();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'Account Reports',
+          style: GoogleFonts.poppins(),
+        ),
+        backgroundColor: Colors.indigo,
+        foregroundColor: Colors.white,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.home),
+            tooltip: 'Go to Dashboard',
+            onPressed: () {
+              Navigator.of(context).popUntil((route) => route.isFirst);
+            },
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          indicatorColor: Colors.white,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.indigo.shade100,
+          tabs: const [
+            Tab(icon: Icon(Icons.today), text: 'Daily Report'),
+            Tab(icon: Icon(Icons.calendar_month), text: 'Monthly Report'),
+            Tab(icon: Icon(Icons.calendar_today), text: 'Yearly Report'),
+          ],
+        ),
+      ),
+      body: TabBarView(
+        controller: _tabController,
+        children: const [
+          _DailyReportView(),
+          _MonthlyReportView(),
+          _YearlyReportView(),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _fetchDailyData() async {
+    setState(() {
+      _isLoading = true;
+      _dailyData = null;
+    });
+    try {
+      final data = await _databaseService.getDailyTransactions(_selectedDate);
+      setState(() {
+        _dailyData = data;
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+      });
+      print("Error fetching daily data: $e");
+    }
+  }
+
+  Future<void> _updateDailySummary() async {
+    setState(() {
+      _isLoading = true;
+    });
+    try {
+      await _databaseService.updateDailySummary(_selectedDate);
+
+      // Debug: dump the daily summary table to verify it's working
+      await _databaseService.dumpDailySummaryTable();
+
+      // Refetch data to show updated summary
+      final summary = await _databaseService.getDailySummary(_selectedDate);
+      setState(() {
+        _dailyData = summary;
+        _isLoading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Daily summary updated successfully'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to update daily summary: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      print("Error updating daily summary: $e");
+    }
+  }
+
+  Future<void> _selectDate(BuildContext context) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2000),
+      lastDate:
+          DateTime.now().add(const Duration(days: 365)), // Allow future dates?
+    );
+    if (picked != null && picked != _selectedDate) {
+      setState(() {
+        _selectedDate = picked;
+      });
+      _fetchDailyData(); // Refetch data for the new date
+    }
+  }
+
+  Future<void> _printDailyReport() async {
+    final List<Map<String, dynamic>> transactions = [];
+
+    // Add common receipts
+    for (var receipt in _dailyData!['common_receipts'] ?? []) {
+      transactions.add({
+        'date': receipt.date,
+        'family_id': '-',
+        'payer_name': receipt.payerName ?? '-',
+        'book_no': receipt.bookNo,
+        'leaf_no': receipt.leafNo,
+        'event': receipt.eventName ?? '-',
+        'amount': receipt.amount,
+        'voucher_no': '-',
+        'name': '-',
+        'voucher_event': '-',
+        'voucher_amount': 0,
+      });
+    }
+
+    // Add member receipts
+    for (var receipt in _dailyData!['member_receipts'] ?? []) {
+      transactions.add({
+        'date': receipt.date,
+        'family_id': receipt.familyId,
+        'payer_name': receipt.memberName,
+        'book_no': receipt.bookNo,
+        'leaf_no': receipt.leafNo,
+        'event': receipt.eventName,
+        'amount': receipt.amount,
+        'voucher_no': '-',
+        'name': '-',
+        'voucher_event': '-',
+        'voucher_amount': 0,
+      });
+    }
+
+    // Add expenses
+    for (var expense in _dailyData!['expenses'] ?? []) {
+      transactions.add({
+        'date': expense.date,
+        'family_id': '-',
+        'payer_name': '-',
+        'book_no': '-',
+        'leaf_no': '-',
+        'event': '-',
+        'amount': 0,
+        'voucher_no': expense.voucherNo,
+        'name': expense.name,
+        'voucher_event': expense.description,
+        'voucher_amount': expense.amount,
+      });
+    }
+
+    // PrintService.printDocumentAsync(
+    //   title:
+    //       'Daily Report - ${DateFormat('dd MMMM yyyy').format(_selectedDate)}',
+    //   content: [
+    //     Future.value(Template.buildDailyReport(
+    //       date: _selectedDate,
+    //       transactions: transactions,
+    //       totalIncome: _calculateTotalIncome(),
+    //       totalExpense: _calculateTotalExpense(),
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+
+  double _calculateTotalIncome() {
+    double total = 0;
+    for (var receipt in _dailyData!['common_receipts'] ?? []) {
+      total += receipt.amount;
+    }
+    for (var receipt in _dailyData!['member_receipts'] ?? []) {
+      total += receipt.amount;
+    }
+    return total;
+  }
+
+  double _calculateTotalExpense() {
+    double total = 0;
+    for (var expense in _dailyData!['expenses'] ?? []) {
+      total += expense.amount;
+    }
+    return total;
+  }
+
+  Future<void> _fetchMonthlyData() async {
+    setState(() {
+      _isLoading = true;
+      _monthlyData = null;
+    });
+    try {
+      final database = await _databaseService.database;
+      double previousBalance = 0.0;
+
+      // Calculate the date 1 year ago from the selected month
+      final DateTime oneYearAgo = DateTime(
+        _selectedMonth.month == 1
+            ? _selectedMonth.year - 1
+            : _selectedMonth.year,
+        _selectedMonth.month == 1 ? 12 : _selectedMonth.month - 1,
+      );
+
+      // First try to get the previous month's ending balance
+      final List<Map<String, dynamic>> previousMonthData = await database.query(
+        'monthly_summary',
+        where: 'month = ? AND year = ?',
+        whereArgs: [
+          _selectedMonth.month == 1 ? 12 : _selectedMonth.month - 1,
+          _selectedMonth.month == 1
+              ? _selectedMonth.year - 1
+              : _selectedMonth.year
+        ],
+      );
+
+      if (previousMonthData.isNotEmpty) {
+        previousBalance =
+            previousMonthData.first['ending_balance'] as double? ?? 0.0;
+      } else {
+        // If previous month not found, search for the last available month within the past year
+        final List<Map<String, dynamic>> lastAvailableMonth =
+            await database.rawQuery('''
+          SELECT ending_balance, month, year
+          FROM monthly_summary
+          WHERE (year > ? OR (year = ? AND month >= ?))
+            AND (year < ? OR (year = ? AND month < ?))
+          ORDER BY year DESC, month DESC
+          LIMIT 1
+        ''', [
+          oneYearAgo.year,
+          oneYearAgo.year,
+          oneYearAgo.month,
+          _selectedMonth.year,
+          _selectedMonth.year,
+          _selectedMonth.month,
+        ]);
+
+        if (lastAvailableMonth.isNotEmpty) {
+          previousBalance =
+              lastAvailableMonth.first['ending_balance'] as double? ?? 0.0;
+          print(
+              'Using ending balance from ${lastAvailableMonth.first['month']}/${lastAvailableMonth.first['year']}');
+        } else {
+          print('No previous balance found within the last year, using 0.0');
+        }
+      }
+
+      // Fetch current month data
+      final data = await _databaseService.getDetailedMonthlySummary(
+          _selectedMonth.year, _selectedMonth.month);
+
+      // Calculate the proper values
+      final double totalIncome = data['totalIncome'] as double;
+      final double totalExpenses = data['totalExpenses'] as double;
+      final double totalBalance = totalIncome + previousBalance;
+      final double endingBalance = totalBalance - totalExpenses;
+      final double netDifference = totalIncome - totalExpenses;
+
+      setState(() {
+        _monthlyData = MonthlyData(
+          month: _selectedMonth.month,
+          year: _selectedMonth.year,
+          previousBalance: previousBalance,
+          eventIncome: Map<String, double>.from(data['eventIncome'] as Map),
+          expenseByDescription:
+              Map<String, double>.from(data['expenseByDescription'] as Map),
+          totalIncome: totalIncome,
+          totalExpenses: totalExpenses,
+          totalBalance: totalBalance,
+          endingBalance: endingBalance,
+          netDifference: netDifference,
+        );
+        _isLoading = false;
+      });
+    } catch (e) {
+      print("Error fetching monthly data: $e");
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  void _changeMonth(int monthDelta) {
+    setState(() {
+      _selectedMonth = DateTime(
+        _selectedMonth.year +
+            (monthDelta > 0 && _selectedMonth.month == 12
+                ? 1
+                : (monthDelta < 0 && _selectedMonth.month == 1 ? -1 : 0)),
+        (_selectedMonth.month + monthDelta - 1) % 12 + 1,
+      );
+    });
+    _fetchMonthlyData();
+  }
+
+  Future<void> _updateMonthlySummary() async {
+    if (_monthlyData == null) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final db = await _databaseService.database;
+      final month = _monthlyData!.month;
+      final year = _monthlyData!.year;
+
+      // Get previous month's end balance
+      final previousMonth = month == 1 ? 12 : month - 1;
+      final previousYear = month == 1 ? year - 1 : year;
+
+      final previousSummary = await db.query(
+        'monthly_summary',
+        where: 'month = ? AND year = ?',
+        whereArgs: [previousMonth, previousYear],
+      );
+
+      final previousBalance = previousSummary.isNotEmpty
+          ? previousSummary.first['ending_balance'] as double
+          : 0.0;
+
+      // Insert or update monthly summary
+      await db.insert(
+        'monthly_summary',
+        {
+          'month': month,
+          'year': year,
+          'event_income': jsonEncode(_monthlyData!.eventIncome),
+          'expense_by_description':
+              jsonEncode(_monthlyData!.expenseByDescription),
+          'total_income': _monthlyData!.totalIncome,
+          'previous_balance': previousBalance,
+          'total_balance': _monthlyData!.totalBalance,
+          'total_expenses': _monthlyData!.totalExpenses,
+          'ending_balance': _monthlyData!.endingBalance,
+          'last_updated': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Monthly summary updated successfully'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      print('Error updating monthly summary: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error updating summary: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _printMonthlyReport() async {
+    if (_monthlyData == null) return;
+
+    // PrintService.printDocumentAsync(
+    //   title: 'Monthly Report - ${_monthlyData!.month}/${_monthlyData!.year}',
+    //   content: [
+    //     Future.value(MonthlyTemplate.buildMonthlyReport(
+    //       month: _monthlyData!.month,
+    //       year: _monthlyData!.year,
+    //       previousBalance: _monthlyData!.previousBalance,
+    //       eventIncome: _monthlyData!.eventIncome,
+    //       expenseByDescription: _monthlyData!.expenseByDescription,
+    //       totalIncome: _monthlyData!.totalIncome,
+    //       totalExpenses: _monthlyData!.totalExpenses,
+    //       totalBalance: _monthlyData!.totalBalance,
+    //       endingBalance: _monthlyData!.endingBalance,
+    //       netDifference: _monthlyData!.netDifference,
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+
+  Future<void> _fetchYearlyData() async {
+    setState(() {
+      _isLoading = true;
+      _yearlyData = null;
+    });
+    try {
+      final data = await _databaseService.getDateRangeSummary(
+        DateTime(_selectedYear.year, 1, 1),
+        DateTime(_selectedYear.year, 12, 31),
+      );
+      setState(() {
+        _yearlyData = data;
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+      });
+      print("Error fetching yearly data: $e");
+    }
+  }
+
+  Future<void> _selectDateRange(BuildContext context) async {
+    try {
+      // Ensure the initial date range is within valid bounds
+      final DateTime now = DateTime.now();
+      final DateTime lastDate = DateTime(now.year, now.month, now.day);
+
+      // Adjust initial date range if needed
+      DateTime initialStartDate = _selectedYear;
+      DateTime initialEndDate = _selectedYear;
+
+      if (initialEndDate.isAfter(lastDate)) {
+        initialEndDate = lastDate;
+      }
+      if (initialStartDate.isAfter(initialEndDate)) {
+        initialStartDate = initialEndDate;
+      }
+
+      final DateTimeRange? picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2000),
+        lastDate: lastDate,
+        initialDateRange: DateTimeRange(
+          start: initialStartDate,
+          end: initialEndDate,
+        ),
+        builder: (context, child) {
+          return Theme(
+            data: Theme.of(context).copyWith(
+              colorScheme: const ColorScheme.light(
+                primary: Colors.indigo,
+                onPrimary: Colors.white,
+                onSurface: Colors.black,
+              ),
+            ),
+            child: child!,
+          );
+        },
+      );
+
+      if (picked != null) {
+        setState(() {
+          _selectedYear =
+              DateTime(picked.start.year, picked.start.month, picked.start.day);
+        });
+        await _fetchYearlyData();
+      }
+    } catch (e) {
+      print("Error selecting date range: $e");
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error selecting date range: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _printYearlyReport() async {
+    if (_yearlyData == null) return;
+
+    // PrintService.printDocumentAsync(
+    //   title: 'Yearly Report - ${DateFormat('yyyy').format(_startDate)}',
+    //   content: [
+    //     Future.value(YearlyTemplate.buildYearlyReport(
+    //       startDate: _startDate,
+    //       endDate: _endDate,
+    //       startingBalance: _yearlyData!['startingBalance'] as double,
+    //       eventIncome: _yearlyData!['eventIncome'] as Map<String, double>,
+    //       expenseByDescription:
+    //           _yearlyData!['expenseByDescription'] as Map<String, double>,
+    //       totalIncome: _yearlyData!['totalIncome'] as double,
+    //       totalExpenses: _yearlyData!['totalExpenses'] as double,
+    //       endingBalance: _yearlyData!['endingBalance'] as double,
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+}
+
+// --- Daily Report View ---
+class _DailyReportView extends StatefulWidget {
+  const _DailyReportView();
+
+  @override
+  State<_DailyReportView> createState() => _DailyReportViewState();
+}
+
+class _DailyReportViewState extends State<_DailyReportView> {
+  final DatabaseService _databaseService = DatabaseService();
+  DateTime _selectedDate = DateTime.now();
+  bool _isLoading = true;
+  Map<String, dynamic>? _dailyData;
+  Map<String, dynamic>? _dailySummary;
+  String? _error;
+  bool _isUpdatingSummary = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchDailyData();
+  }
+
+  Future<void> _fetchDailyData() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+      _dailyData = null;
+    });
+    try {
+      final data = await _databaseService.getDailyTransactions(_selectedDate);
+      final summary = await _databaseService.getDailySummary(_selectedDate);
+      setState(() {
+        _dailyData = data;
+        _dailySummary = summary;
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = "Failed to load daily data: $e";
+        _isLoading = false;
+      });
+      print("Error fetching daily data: $e");
+    }
+  }
+
+  Future<void> _updateDailySummary() async {
+    setState(() {
+      _isUpdatingSummary = true;
+    });
+    try {
+      await _databaseService.updateDailySummary(_selectedDate);
+
+      // Debug: dump the daily summary table to verify it's working
+      await _databaseService.dumpDailySummaryTable();
+
+      // Refetch data to show updated summary
+      final summary = await _databaseService.getDailySummary(_selectedDate);
+      setState(() {
+        _dailySummary = summary;
+        _isUpdatingSummary = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Daily summary updated successfully'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      setState(() {
+        _isUpdatingSummary = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to update daily summary: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      print("Error updating daily summary: $e");
+    }
+  }
+
+  Future<void> _selectDate(BuildContext context) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate,
+      firstDate: DateTime(2000),
+      lastDate:
+          DateTime.now().add(const Duration(days: 365)), // Allow future dates?
+    );
+    if (picked != null && picked != _selectedDate) {
+      setState(() {
+        _selectedDate = picked;
+      });
+      _fetchDailyData(); // Refetch data for the new date
+    }
+  }
+
+  Future<void> _printDailyReport() async {
+    final List<Map<String, dynamic>> transactions = [];
+
+    // Add common receipts
+    for (var receipt in _dailyData!['common_receipts'] ?? []) {
+      transactions.add({
+        'date': receipt.date,
+        'family_id': '-',
+        'payer_name': receipt.payerName ?? '-',
+        'book_no': receipt.bookNo,
+        'leaf_no': receipt.leafNo,
+        'event': receipt.eventName ?? '-',
+        'amount': receipt.amount,
+        'voucher_no': '-',
+        'name': '-',
+        'voucher_event': '-',
+        'voucher_amount': 0,
+      });
+    }
+
+    // Add member receipts
+    for (var receipt in _dailyData!['member_receipts'] ?? []) {
+      transactions.add({
+        'date': receipt.date,
+        'family_id': receipt.familyId,
+        'payer_name': receipt.memberName,
+        'book_no': receipt.bookNo,
+        'leaf_no': receipt.leafNo,
+        'event': receipt.eventName,
+        'amount': receipt.amount,
+        'voucher_no': '-',
+        'name': '-',
+        'voucher_event': '-',
+        'voucher_amount': 0,
+      });
+    }
+
+    // Add expenses
+    for (var expense in _dailyData!['expenses'] ?? []) {
+      transactions.add({
+        'date': expense.date,
+        'family_id': '-',
+        'payer_name': '-',
+        'book_no': '-',
+        'leaf_no': '-',
+        'event': '-',
+        'amount': 0,
+        'voucher_no': expense.voucherNo,
+        'name': expense.name,
+        'voucher_event': expense.description,
+        'voucher_amount': expense.amount,
+      });
+    }
+
+    // PrintService.printDocumentAsync(
+    //   title:
+    //       'Daily Report - ${DateFormat('dd MMMM yyyy').format(_selectedDate)}',
+    //   content: [
+    //     Future.value(Template.buildDailyReport(
+    //       date: _selectedDate,
+    //       transactions: transactions,
+    //       totalIncome: _calculateTotalIncome(),
+    //       totalExpense: _calculateTotalExpense(),
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+
+  double _calculateTotalIncome() {
+    double total = 0;
+    for (var receipt in _dailyData!['common_receipts'] ?? []) {
+      total += receipt.amount;
+    }
+    for (var receipt in _dailyData!['member_receipts'] ?? []) {
+      total += receipt.amount;
+    }
+    return total;
+  }
+
+  double _calculateTotalExpense() {
+    double total = 0;
+    for (var expense in _dailyData!['expenses'] ?? []) {
+      total += expense.amount;
+    }
+    return total;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    double totalIncome = 0;
+    double totalExpense = 0;
+    List<Widget> transactionWidgets = [];
+
+    if (_dailyData != null) {
+      final List<CommonReceipt> commonReceipts =
+          _dailyData!['common_receipts'] ?? [];
+      final List<MemberReceipt> memberReceipts =
+          _dailyData!['member_receipts'] ?? [];
+      final List<Expense> expenses = _dailyData!['expenses'] ?? [];
+
+      for (var receipt in commonReceipts) {
+        totalIncome += receipt.amount;
+        transactionWidgets.add(_buildTransactionTile(
+          icon: Icons.receipt, // Generic receipt icon
+          color: Colors.green,
+          title: 'Common Receipt: ${receipt.payerName}',
+          subtitle: 'Book: ${receipt.bookNo}, Leaf: ${receipt.leafNo}',
+          amount: receipt.amount,
+          isIncome: true,
+        ));
+      }
+      for (var receipt in memberReceipts) {
+        totalIncome += receipt.amount;
+        transactionWidgets.add(_buildTransactionTile(
+          icon: Icons.person_pin_circle, // Member receipt icon
+          color: Colors.teal,
+          title:
+              'Member Receipt: ${receipt.memberName} (Family: ${receipt.familyId})',
+          subtitle: 'Event: ${receipt.eventName}',
+          amount: receipt.amount,
+          isIncome: true,
+        ));
+      }
+      for (var expense in expenses) {
+        totalExpense += expense.amount;
+        transactionWidgets.add(_buildTransactionTile(
+          icon: Icons.money_off, // Expense icon
+          color: Colors.red,
+          title: 'Expense: ${expense.description}',
+          subtitle: 'Voucher No: ${expense.voucherNo}, Name: ${expense.name}',
+          amount: expense.amount,
+          isIncome: false,
+        ));
+      }
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Report for: ${DateFormat('dd MMMM yyyy').format(_selectedDate)}',
+                style: GoogleFonts.poppins(
+                    fontSize: 16, fontWeight: FontWeight.w500),
+              ),
+              Row(
+                children: [
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.calendar_today, size: 18),
+                    label: const Text('Change Date'),
+                    onPressed: () => _selectDate(context),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.indigo,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.print, size: 18),
+                    label: const Text('Print'),
+                    onPressed: _printDailyReport,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        if (_isLoading)
+          const Expanded(child: Center(child: CircularProgressIndicator()))
+        else if (_error != null)
+          Expanded(
+              child: Center(
+                  child:
+                      Text(_error!, style: const TextStyle(color: Colors.red))))
+        else if (transactionWidgets.isEmpty)
+          const Expanded(
+              child:
+                  Center(child: Text('No transactions found for this date.')))
+        else
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 8.0),
+              children: [
+                _buildSummaryCard(totalIncome, totalExpense),
+                if (_dailySummary != null)
+                  _buildDailySummaryCard(_dailySummary!),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8.0),
+                  child: ElevatedButton.icon(
+                    icon: _isUpdatingSummary
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ))
+                        : const Icon(Icons.update),
+                    label: Text(_isUpdatingSummary
+                        ? 'Updating...'
+                        : 'Update Daily Summary'),
+                    onPressed: _isUpdatingSummary ? null : _updateDailySummary,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                _buildTransactionsTable(_dailyData!),
+                const SizedBox(height: 20),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSummaryCard(double income, double expense) {
+    return Card(
+      elevation: 2,
+      color: Colors.grey.shade100,
+      child: Padding(
+        padding: const EdgeInsets.all(12.0),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _buildSummaryItem('Income', income, Colors.green),
+            _buildSummaryItem('Expense', expense, Colors.red),
+            _buildSummaryItem('Difference', income - expense,
+                (income - expense) >= 0 ? Colors.blue : Colors.orange),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSummaryItem(String title, double amount, Color color) {
+    return Column(
+      children: [
+        Text(title,
+            style: const TextStyle(fontSize: 14, color: Colors.black54)),
+        const SizedBox(height: 4),
+        Text(
+          '₹${amount.toStringAsFixed(2)}',
+          style: TextStyle(
+              fontSize: 16, fontWeight: FontWeight.bold, color: color),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTransactionTile({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+    required double amount,
+    required bool isIncome,
+  }) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4.0),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: color.withOpacity(0.1),
+          child: Icon(icon, color: color, size: 20),
+        ),
+        title: Text(title, style: const TextStyle(fontSize: 14)),
+        subtitle: Text(subtitle,
+            style: const TextStyle(fontSize: 12, color: Colors.grey)),
+        trailing: Text(
+          '${isIncome ? '+' : '-'}₹${amount.toStringAsFixed(2)}',
+          style: TextStyle(
+            color: isIncome ? Colors.green : Colors.red,
+            fontWeight: FontWeight.bold,
+            fontSize: 14,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDailySummaryCard(Map<String, dynamic> summary) {
+    final double incoming = (summary['incoming'] as num?)?.toDouble() ?? 0.0;
+    final double expense = (summary['expense'] as num?)?.toDouble() ?? 0.0;
+    // Calculate difference ourselves instead of relying on the stored field
+    final double difference = incoming - expense;
+    final double netBalance =
+        (summary['net_balance'] as num?)?.toDouble() ?? 0.0;
+
+    return Card(
+      elevation: 3,
+      margin: const EdgeInsets.symmetric(vertical: 10.0),
+      color: Colors.blue.shade50,
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Daily Summary (Saved)',
+              style: GoogleFonts.poppins(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue.shade800,
+              ),
+            ),
+            const Divider(),
+            _buildSummaryRow('Income', incoming, Colors.green),
+            const SizedBox(height: 4),
+            _buildSummaryRow('Expense', expense, Colors.red),
+            const SizedBox(height: 4),
+            _buildSummaryRow('Today\'s Difference', difference,
+                difference >= 0 ? Colors.blue : Colors.orange),
+            const Divider(),
+            _buildSummaryRow('Net Balance', netBalance,
+                netBalance >= 0 ? Colors.teal : Colors.deepOrange),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSummaryRow(String label, double amount, Color color) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: const TextStyle(fontWeight: FontWeight.w500)),
+        Text(
+          '₹${amount.toStringAsFixed(2)}',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTransactionsTable(Map<String, dynamic> data) {
+    final List<CommonReceipt> commonReceipts = data['common_receipts'] ?? [];
+    final List<MemberReceipt> memberReceipts = data['member_receipts'] ?? [];
+    final List<Expense> expenses = data['expenses'] ?? [];
+
+    double totalIncome = 0;
+    double totalExpense = 0;
+
+    // Calculate totals
+    for (var receipt in commonReceipts) {
+      totalIncome += receipt.amount;
+    }
+    for (var receipt in memberReceipts) {
+      totalIncome += receipt.amount;
+    }
+    for (var expense in expenses) {
+      totalExpense += expense.amount;
+    }
+
+    return Card(
+      elevation: 2,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'Daily Transactions',
+                style: GoogleFonts.poppins(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.indigo.shade800,
+                ),
+              ),
+            ),
+            DataTable(
+              headingRowColor: WidgetStateProperty.all(Colors.grey.shade100),
+              border: TableBorder.all(color: Colors.grey.shade300),
+              columnSpacing: 16,
+              horizontalMargin: 16,
+              columns: const [
+                DataColumn(
+                    label: Text('Date',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Family ID',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Payer Name',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Book No',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Leaf No',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Event',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Amount',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Voucher No',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Name',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Voucher Event',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                DataColumn(
+                    label: Text('Voucher Amount',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+              ],
+              rows: [
+                // Common receipts
+                ...commonReceipts.map((receipt) => DataRow(
+                      cells: [
+                        DataCell(Text(
+                            DateFormat('dd/MM/yyyy').format(receipt.date))),
+                        const DataCell(
+                            Text('-')), // Just a dash for common receipts
+                        DataCell(Text(receipt.payerName ?? '-')), // Payer name
+                        DataCell(Text(receipt.bookNo)),
+                        DataCell(Text(receipt.leafNo)),
+                        DataCell(Text(receipt.eventName ?? '-')),
+                        DataCell(Text(
+                          '₹${receipt.amount.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                              color: Colors.green, fontWeight: FontWeight.bold),
+                        )),
+                        const DataCell(Text('-')), // Voucher No
+                        const DataCell(Text('-')), // Name
+                        const DataCell(Text('-')), // Voucher Event
+                        const DataCell(Text('-')), // Voucher Amount
+                      ],
+                    )),
+
+                // Member receipts
+                ...memberReceipts.map((receipt) => DataRow(
+                      cells: [
+                        DataCell(Text(
+                            DateFormat('dd/MM/yyyy').format(receipt.date))),
+                        DataCell(Text(receipt.familyId)), // Just family ID
+                        DataCell(
+                            Text(receipt.memberName)), // Member name as payer
+                        DataCell(Text(receipt.bookNo)),
+                        DataCell(Text(receipt.leafNo)),
+                        DataCell(Text(receipt.eventName)),
+                        DataCell(Text(
+                          '₹${receipt.amount.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                              color: Colors.green, fontWeight: FontWeight.bold),
+                        )),
+                        const DataCell(Text('-')), // Voucher No
+                        const DataCell(Text('-')), // Name
+                        const DataCell(Text('-')), // Voucher Event
+                        const DataCell(Text('-')), // Voucher Amount
+                      ],
+                    )),
+
+                // Expenses
+                ...expenses.map((expense) => DataRow(
+                      cells: [
+                        DataCell(Text(
+                            DateFormat('dd/MM/yyyy').format(expense.date))),
+                        const DataCell(Text('-')),
+                        const DataCell(Text('-')),
+                        const DataCell(Text('-')),
+                        const DataCell(Text('-')),
+                        const DataCell(Text('-')),
+                        const DataCell(Text('-')),
+                        DataCell(Text(expense.voucherNo)),
+                        DataCell(Text(expense.name)),
+                        DataCell(Text(expense.description)),
+                        DataCell(Text(
+                          '₹${expense.amount.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                              color: Colors.red, fontWeight: FontWeight.bold),
+                        )),
+                      ],
+                    )),
+
+                // Summary row
+                DataRow(
+                  color: WidgetStateProperty.all(Colors.indigo.shade50),
+                  cells: [
+                    const DataCell(Text('SUMMARY',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    DataCell(Text(
+                      'Income: ₹${totalIncome.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                          color: Colors.green, fontWeight: FontWeight.bold),
+                    )),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    DataCell(Text(
+                      'Expense: ₹${totalExpense.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                          color: Colors.red, fontWeight: FontWeight.bold),
+                    )),
+                  ],
+                ),
+                // Difference row
+                DataRow(
+                  color: WidgetStateProperty.all(Colors.indigo.shade50),
+                  cells: [
+                    const DataCell(Text('BALANCE',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('')),
+                    const DataCell(Text('Difference:',
+                        style: TextStyle(fontWeight: FontWeight.bold))),
+                    DataCell(Text(
+                      '₹${(totalIncome - totalExpense).toStringAsFixed(2)}',
+                      style: TextStyle(
+                        color: totalIncome - totalExpense >= 0
+                            ? Colors.blue.shade700
+                            : Colors.orange.shade700,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    )),
+                  ],
+                ),
+              ],
+            ),
+            // Add an information text about automatic row creation
+            Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text(
+                'Note: New rows will automatically be added when transactions are recorded in the system.',
+                style: TextStyle(
+                  fontStyle: FontStyle.italic,
+                  color: Colors.grey.shade600,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- Monthly Report View ---
+class _MonthlyReportView extends StatefulWidget {
+  const _MonthlyReportView({Key? key}) : super(key: key);
+
+  @override
+  State<_MonthlyReportView> createState() => _MonthlyReportViewState();
+}
+
+class _MonthlyReportViewState extends State<_MonthlyReportView> {
+  final DatabaseService _databaseService = DatabaseService();
+  bool _isLoading = false;
+  DateTime _selectedMonth = DateTime.now();
+  MonthlyData? _monthlyData;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchMonthlyData();
+  }
+
+  Future<void> _fetchMonthlyData() async {
+    setState(() {
+      _isLoading = true;
+      _monthlyData = null;
+    });
+    try {
+      final database = await _databaseService.database;
+      double previousBalance = 0.0;
+
+      // Calculate the date 1 year ago from the selected month
+      final DateTime oneYearAgo = DateTime(
+        _selectedMonth.month == 1
+            ? _selectedMonth.year - 1
+            : _selectedMonth.year,
+        _selectedMonth.month == 1 ? 12 : _selectedMonth.month - 1,
+      );
+
+      // First try to get the previous month's ending balance
+      final List<Map<String, dynamic>> previousMonthData = await database.query(
+        'monthly_summary',
+        where: 'month = ? AND year = ?',
+        whereArgs: [
+          _selectedMonth.month == 1 ? 12 : _selectedMonth.month - 1,
+          _selectedMonth.month == 1
+              ? _selectedMonth.year - 1
+              : _selectedMonth.year
+        ],
+      );
+
+      if (previousMonthData.isNotEmpty) {
+        previousBalance =
+            previousMonthData.first['ending_balance'] as double? ?? 0.0;
+      } else {
+        // If previous month not found, search for the last available month within the past year
+        final List<Map<String, dynamic>> lastAvailableMonth =
+            await database.rawQuery('''
+          SELECT ending_balance, month, year
+          FROM monthly_summary
+          WHERE (year > ? OR (year = ? AND month >= ?))
+            AND (year < ? OR (year = ? AND month < ?))
+          ORDER BY year DESC, month DESC
+          LIMIT 1
+        ''', [
+          oneYearAgo.year,
+          oneYearAgo.year,
+          oneYearAgo.month,
+          _selectedMonth.year,
+          _selectedMonth.year,
+          _selectedMonth.month,
+        ]);
+
+        if (lastAvailableMonth.isNotEmpty) {
+          previousBalance =
+              lastAvailableMonth.first['ending_balance'] as double? ?? 0.0;
+          print(
+              'Using ending balance from ${lastAvailableMonth.first['month']}/${lastAvailableMonth.first['year']}');
+        } else {
+          print('No previous balance found within the last year, using 0.0');
+        }
+      }
+
+      // Fetch current month data
+      final data = await _databaseService.getDetailedMonthlySummary(
+          _selectedMonth.year, _selectedMonth.month);
+
+      // Calculate the proper values
+      final double totalIncome = data['totalIncome'] as double;
+      final double totalExpenses = data['totalExpenses'] as double;
+      final double totalBalance = totalIncome + previousBalance;
+      final double endingBalance = totalBalance - totalExpenses;
+      final double netDifference = totalIncome - totalExpenses;
+
+      setState(() {
+        _monthlyData = MonthlyData(
+          month: _selectedMonth.month,
+          year: _selectedMonth.year,
+          previousBalance: previousBalance,
+          eventIncome: Map<String, double>.from(data['eventIncome'] as Map),
+          expenseByDescription:
+              Map<String, double>.from(data['expenseByDescription'] as Map),
+          totalIncome: totalIncome,
+          totalExpenses: totalExpenses,
+          totalBalance: totalBalance,
+          endingBalance: endingBalance,
+          netDifference: netDifference,
+        );
+        _isLoading = false;
+      });
+    } catch (e) {
+      print("Error fetching monthly data: $e");
+      setState(() {
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _updateMonthlySummary() async {
+    if (_monthlyData == null) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final db = await _databaseService.database;
+      final month = _monthlyData!.month;
+      final year = _monthlyData!.year;
+
+      // Get previous month's end balance
+      final previousMonth = month == 1 ? 12 : month - 1;
+      final previousYear = month == 1 ? year - 1 : year;
+
+      final previousSummary = await db.query(
+        'monthly_summary',
+        where: 'month = ? AND year = ?',
+        whereArgs: [previousMonth, previousYear],
+      );
+
+      final previousBalance = previousSummary.isNotEmpty
+          ? previousSummary.first['ending_balance'] as double
+          : 0.0;
+
+      // Insert or update monthly summary
+      await db.insert(
+        'monthly_summary',
+        {
+          'month': month,
+          'year': year,
+          'event_income': jsonEncode(_monthlyData!.eventIncome),
+          'expense_by_description':
+              jsonEncode(_monthlyData!.expenseByDescription),
+          'total_income': _monthlyData!.totalIncome,
+          'previous_balance': previousBalance,
+          'total_balance': _monthlyData!.totalBalance,
+          'total_expenses': _monthlyData!.totalExpenses,
+          'ending_balance': _monthlyData!.endingBalance,
+          'last_updated': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Monthly summary updated successfully'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      print('Error updating monthly summary: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error updating summary: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _printMonthlyReport() async {
+    if (_monthlyData == null) return;
+
+    // PrintService.printDocumentAsync(
+    //   title: 'Monthly Report - ${_monthlyData!.month}/${_monthlyData!.year}',
+    //   content: [
+    //     Future.value(MonthlyTemplate.buildMonthlyReport(
+    //       month: _monthlyData!.month,
+    //       year: _monthlyData!.year,
+    //       previousBalance: _monthlyData!.previousBalance,
+    //       eventIncome: _monthlyData!.eventIncome,
+    //       expenseByDescription: _monthlyData!.expenseByDescription,
+    //       totalIncome: _monthlyData!.totalIncome,
+    //       totalExpenses: _monthlyData!.totalExpenses,
+    //       totalBalance: _monthlyData!.totalBalance,
+    //       endingBalance: _monthlyData!.endingBalance,
+    //       netDifference: _monthlyData!.netDifference,
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_monthlyData == null) {
+      return const Center(child: Text('No data available'));
+    }
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Report for: ${DateFormat('MMMM yyyy').format(_selectedMonth)}',
+                style: GoogleFonts.poppins(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              Row(
+                children: [
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.calendar_today, size: 18),
+                    label: const Text('Change Month'),
+                    onPressed: () => _selectMonth(context),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.indigo,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.print, size: 18),
+                    label: const Text('Print'),
+                    onPressed: _printMonthlyReport,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Card(
+                  elevation: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Monthly Transactions',
+                          style: GoogleFonts.poppins(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        _buildCombinedTransactionsTable(),
+                        const SizedBox(height: 20),
+
+                        // Income and Expenses summaries
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Income Summary (Left side)
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Income Summary',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.indigo,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _buildSummaryRow(
+                                      'Previous Balance',
+                                      _monthlyData!.previousBalance,
+                                      Colors.blue),
+                                  const SizedBox(height: 8),
+                                  _buildSummaryRow('Total Income',
+                                      _monthlyData!.totalIncome, Colors.green),
+                                  const Divider(),
+                                  _buildSummaryRow(
+                                      'Net Income',
+                                      _monthlyData!.totalIncome +
+                                          _monthlyData!.previousBalance,
+                                      Colors.teal),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                            // Expense Summary (Right side)
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Expense Summary',
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.indigo,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  _buildSummaryRow('Total Expenses',
+                                      _monthlyData!.totalExpenses, Colors.red),
+                                  const Divider(),
+                                  _buildSummaryRow(
+                                      'Ending Balance',
+                                      _monthlyData!.endingBalance,
+                                      _monthlyData!.endingBalance >= 0
+                                          ? Colors.teal
+                                          : Colors.orange),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8.0),
+                  child: ElevatedButton.icon(
+                    icon: _isLoading
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ))
+                        : const Icon(Icons.update),
+                    label: Text(
+                        _isLoading ? 'Updating...' : 'Update Monthly Summary'),
+                    onPressed: _isLoading ? null : _updateMonthlySummary,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.teal,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCombinedTransactionsTable() {
+    // Create lists of income and expense entries
+    final List<MapEntry<String, double>> incomeEntries =
+        _monthlyData!.eventIncome.entries.toList();
+
+    // Sort entries alphabetically
+    incomeEntries.sort((a, b) => a.key.compareTo(b.key));
+
+    final List<MapEntry<String, double>> expenseEntries =
+        _monthlyData!.expenseByDescription.entries.toList();
+
+    // Determine the maximum number of rows needed
+    final int maxRows = incomeEntries.length > expenseEntries.length
+        ? incomeEntries.length
+        : expenseEntries.length;
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DataTable(
+        headingRowColor: WidgetStateProperty.all(Colors.grey.shade100),
+        border: TableBorder.all(color: Colors.grey.shade300),
+        columnSpacing: 16,
+        columns: const [
+          DataColumn(
+              label: Text('Income Event',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+          DataColumn(
+              label: Text('Income Amount',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+          DataColumn(
+              label: Text('Expense Description',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+          DataColumn(
+              label: Text('Expense Amount',
+                  style: TextStyle(fontWeight: FontWeight.bold))),
+        ],
+        rows: [
+          // Create rows with income on left, expenses on right
+          for (int i = 0; i < maxRows; i++)
+            DataRow(
+              cells: [
+                // Income Event (left side)
+                DataCell(i < incomeEntries.length
+                    ? Text(incomeEntries[i].key)
+                    : const Text('')),
+                // Income Amount
+                DataCell(i < incomeEntries.length
+                    ? Text(
+                        '₹${incomeEntries[i].value.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                          color: Colors.green,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      )
+                    : const Text('')),
+                // Expense Description (right side)
+                DataCell(i < expenseEntries.length
+                    ? Text(expenseEntries[i].key)
+                    : const Text('')),
+                // Expense Amount
+                DataCell(i < expenseEntries.length
+                    ? Text(
+                        '₹${expenseEntries[i].value.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                          color: Colors.red,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      )
+                    : const Text('')),
+              ],
+            ),
+
+          // Summary row
+          DataRow(
+            color: WidgetStateProperty.all(Colors.grey.shade200),
+            cells: [
+              const DataCell(
+                Text(
+                  'TOTAL',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              DataCell(
+                Text(
+                  '₹${_monthlyData!.totalIncome.toStringAsFixed(2)}',
+                  style: const TextStyle(
+                    color: Colors.green,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              const DataCell(
+                Text(
+                  'TOTAL',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              DataCell(
+                Text(
+                  '₹${_monthlyData!.totalExpenses.toStringAsFixed(2)}',
+                  style: const TextStyle(
+                    color: Colors.red,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          // Net Difference row
+          DataRow(
+            color: WidgetStateProperty.all(Colors.indigo.shade50),
+            cells: [
+              const DataCell(
+                Text(
+                  'NET DIFFERENCE:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              const DataCell(Text('')),
+              const DataCell(Text('')),
+              DataCell(
+                Text(
+                  '₹${_monthlyData!.netDifference.toStringAsFixed(2)}',
+                  style: TextStyle(
+                    color: _monthlyData!.netDifference >= 0
+                        ? Colors.blue.shade700
+                        : Colors.orange.shade700,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIncomeTable(Map<String, double> eventIncome) {
+    // This method is no longer used
+    return Container();
+  }
+
+  Widget _buildExpenseTable(Map<String, double> expenseByDescription) {
+    // This method is no longer used
+    return Container();
+  }
+
+  Future<void> _selectMonth(BuildContext context) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedMonth,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now(),
+      initialEntryMode: DatePickerEntryMode.calendarOnly,
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: Colors.indigo,
+              onPrimary: Colors.white,
+              onSurface: Colors.black,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+    if (picked != null && picked != _selectedMonth) {
+      setState(() {
+        _selectedMonth = DateTime(picked.year, picked.month, 1);
+      });
+      _fetchMonthlyData();
+    }
+  }
+
+  Widget _buildSummaryRow(String label, double amount, Color color) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          '₹${amount.toStringAsFixed(2)}',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// --- Yearly Report View ---
+class _YearlyReportView extends StatefulWidget {
+  const _YearlyReportView();
+
+  @override
+  State<_YearlyReportView> createState() => _YearlyReportViewState();
+}
+
+class _YearlyReportViewState extends State<_YearlyReportView> {
+  final DatabaseService _databaseService = DatabaseService();
+  DateTime _startDate = DateTime(DateTime.now().year, 1, 1);
+  DateTime _endDate = DateTime(DateTime.now().year, 12, 31);
+  bool _isLoading = true;
+  Map<String, dynamic>? _yearlyData;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchYearlyData();
+  }
+
+  Future<void> _fetchYearlyData() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+      _yearlyData = null;
+    });
+    try {
+      final data =
+          await _databaseService.getDateRangeSummary(_startDate, _endDate);
+      setState(() {
+        _yearlyData = data;
+        _isLoading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _isLoading = false;
+      });
+      print("Error fetching yearly data: $e");
+    }
+  }
+
+  Future<void> _selectDateRange(BuildContext context) async {
+    try {
+      // Ensure the initial date range is within valid bounds
+      final DateTime now = DateTime.now();
+      final DateTime lastDate = DateTime(now.year, now.month, now.day);
+
+      // Adjust initial date range if needed
+      DateTime initialStartDate = _startDate;
+      DateTime initialEndDate = _endDate;
+
+      if (initialEndDate.isAfter(lastDate)) {
+        initialEndDate = lastDate;
+      }
+      if (initialStartDate.isAfter(initialEndDate)) {
+        initialStartDate = initialEndDate;
+      }
+
+      final DateTimeRange? picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2000),
+        lastDate: lastDate,
+        initialDateRange: DateTimeRange(
+          start: initialStartDate,
+          end: initialEndDate,
+        ),
+        builder: (context, child) {
+          return Theme(
+            data: Theme.of(context).copyWith(
+              colorScheme: const ColorScheme.light(
+                primary: Colors.indigo,
+                onPrimary: Colors.white,
+                onSurface: Colors.black,
+              ),
+            ),
+            child: child!,
+          );
+        },
+      );
+
+      if (picked != null) {
+        setState(() {
+          _startDate =
+              DateTime(picked.start.year, picked.start.month, picked.start.day);
+          _endDate =
+              DateTime(picked.end.year, picked.end.month, picked.end.day);
+        });
+        await _fetchYearlyData();
+      }
+    } catch (e) {
+      print("Error selecting date range: $e");
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error selecting date range: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _printYearlyReport() async {
+    if (_yearlyData == null) return;
+
+    // PrintService.printDocumentAsync(
+    //   title: 'Yearly Report - ${DateFormat('yyyy').format(_startDate)}',
+    //   content: [
+    //     Future.value(YearlyTemplate.buildYearlyReport(
+    //       startDate: _startDate,
+    //       endDate: _endDate,
+    //       startingBalance: _yearlyData!['startingBalance'] as double,
+    //       eventIncome: _yearlyData!['eventIncome'] as Map<String, double>,
+    //       expenseByDescription:
+    //           _yearlyData!['expenseByDescription'] as Map<String, double>,
+    //       totalIncome: _yearlyData!['totalIncome'] as double,
+    //       totalExpenses: _yearlyData!['totalExpenses'] as double,
+    //       endingBalance: _yearlyData!['endingBalance'] as double,
+    //     )),
+    //   ],
+    //   context: context,
+    // );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12.0),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Text(
+                  '${DateFormat('MMM d, yyyy').format(_startDate)} - ${DateFormat('MMM d, yyyy').format(_endDate)}',
+                  style: GoogleFonts.poppins(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              const SizedBox(width: 16),
+              ElevatedButton.icon(
+                icon: const Icon(Icons.calendar_today, size: 18),
+                label: const Text('Change Date'),
+                onPressed: () => _selectDateRange(context),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 16),
+              ElevatedButton.icon(
+                icon: const Icon(Icons.print, size: 18),
+                label: const Text('Print'),
+                onPressed: _printYearlyReport,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+                  ? Center(
+                      child: Text(_error!,
+                          style: const TextStyle(color: Colors.red)))
+                  : _yearlyData == null
+                      ? const Center(child: Text('No data available.'))
+                      : _buildYearlyReport(_yearlyData!),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildYearlyReport(Map<String, dynamic> data) {
+    final Map<String, double> eventIncome =
+        data['eventIncome'] as Map<String, double>;
+    final Map<String, double> expenseByDescription =
+        data['expenseByDescription'] as Map<String, double>;
+    final double totalIncome = data['totalIncome'] as double;
+    final double totalExpenses = data['totalExpenses'] as double;
+    final double startingBalance = data['startingBalance'] as double;
+    final double endingBalance = data['endingBalance'] as double;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Title section
+          Card(
+            elevation: 4,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                children: [
+                  Text(
+                    'Yearly Financial Report',
+                    style: GoogleFonts.poppins(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.indigo,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${DateFormat('dd MMM yyyy').format(_startDate)} - ${DateFormat('dd MMM yyyy').format(_endDate)}',
+                    style: GoogleFonts.poppins(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.indigo.shade700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          // Summary cards
+          Row(
+            children: [
+              Expanded(
+                child: _buildSummaryCard(
+                    'Starting Balance', startingBalance, Colors.blue),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _buildSummaryCard(
+                    'Total Income', totalIncome, Colors.green),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: _buildSummaryCard(
+                    'Total Expenses', totalExpenses, Colors.red),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _buildSummaryCard(
+                  'Ending Balance',
+                  endingBalance,
+                  endingBalance >= 0 ? Colors.teal : Colors.orange,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+
+          // Income and Expenses breakdown side by side
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Income Breakdown (Left side)
+              Expanded(
+                child: Card(
+                  elevation: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Income Breakdown',
+                          style: GoogleFonts.poppins(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        ...eventIncome.entries.map((entry) => Padding(
+                              padding: const EdgeInsets.only(bottom: 8.0),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      entry.key,
+                                      style: const TextStyle(fontSize: 14),
+                                    ),
+                                  ),
+                                  Text(
+                                    '₹${entry.value.toStringAsFixed(2)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.green,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              // Expense Breakdown (Right side)
+              Expanded(
+                child: Card(
+                  elevation: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Expense Breakdown',
+                          style: GoogleFonts.poppins(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.indigo,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        ...expenseByDescription.entries.map((entry) => Padding(
+                              padding: const EdgeInsets.only(bottom: 8.0),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      entry.key,
+                                      style: const TextStyle(fontSize: 14),
+                                    ),
+                                  ),
+                                  Text(
+                                    '₹${entry.value.toStringAsFixed(2)}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.red,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryCard(String title, double amount, Color color) {
+    return Card(
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 14,
+                color: Colors.grey,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '₹${amount.toStringAsFixed(2)}',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
